@@ -13,6 +13,59 @@
 
     Data retrieval is more tricky, but not too much. We just need to restore a state of an `librdf_hash` object. For that, it should be sufficient to dump all MData keys & values, transform them into `librdf_hash_datum` structs, and call `librdf_hashes_put(item)` for each one. Then, the internal state of `librdf_storage_hashes` object has got to be synchronised with the internal state of the `librdf_hash` object.
 
-    It should be noted that the redland-rs hash table implementation supports storing multiple values for a single key (one-to-many). It needs to be translated into Mutable Data which supports only one-to-one mappings.
+    It should be noted that the redland-rs hash table implementation supports duplicate keys, thus, there can be multiple values for a single key (one-to-many). It needs to be translated into Mutable Data which supports only one-to-one mappings.
 
     Subsequently, while iterating over the storage, the stored encoded values will be decoded into RDF terms and streamed into a model, providing the full scope of librdf functionality, including queries.
+
+## Redland storage hashes:
+
+Triples in a RDF graph are populated in redland's hash-based storage as follows. SPO (subject + predicate + object) triples are stored in a K/V storage, hashing and indexing them multiple times.
+
+The list of hashes is the following:
+
+```
+sp2o -> key: subject + predicate, value: object
+
+po2s -> key: predicate + object, value: subject
+
+so2p -> key: subject + object, value: predicate
+
+p2so -> key: predicate, value: subject + object
+```
+
+The triples themselves are serialised in a simple binary format, with prefixes like `M<stringLength><stringLiteral>` or `U<uriLength><uriValue>`, etc.
+
+However, it is observed that the last combination is _not_ being stored in the hashes / the mutable data.
+
+Here's an example of how triples are stored in mutable data. Consider an empty RDF graph to which a triple `Dolly says hi` is added.
+
+The key-value pairs are inserted as follows.
+
+| Key        | Value |
+|------------|-------|
+| Dolly-says |  hi   |
+| says-hi    | Dolly |
+| Dolly-hi   | says  |
+
+When another triple `Dolly says bye` is added, the new k-v pairs are as follows:
+
+| Key        | Value |
+|------------|-------|
+| Dolly-says |  hi   |
+| says-hi    | Dolly |
+| Dolly-hi   | says  |
+| Dolly-says |  bye  |
+| says-bye   | Dolly |
+| Dolly-bye  | says  |
+
+When translated into mutable data, it needs to be stored as follows:
+
+| Key        | Value   |
+|------------|---------|
+| Dolly-says | hi, bye |
+| says-hi    | Dolly   |
+| Dolly-hi   | says    |
+| says-bye   | Dolly   |
+| Dolly-bye  | says    |
+
+So, when inserting a key we append the new value to the existing value using a `MDataEntryAction::Update` operation. During deletion we _should not_ delete the entry in the mutable data. We should fetch the existing list of values, remove the value to be deleted from the list and apply a `MDataEntryAction::Update` operation.
